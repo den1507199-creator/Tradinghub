@@ -1,41 +1,85 @@
 
--- TradingHub v1.1
--- Automatic inventory card price labels
--- Source: Game.Guide values
+-- TradingHub v1.2
+-- Compact prices + inventory and trade cards + Shiny support
 
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
 
 local guiParent = game:GetService("CoreGui")
 pcall(function()
-    if gethui then guiParent = gethui() end
+    if gethui then
+        guiParent = gethui()
+    end
 end)
 
 local old = guiParent:FindFirstChild("TradingHub")
 if old then old:Destroy() end
 
-local gui = Instance.new("ScreenGui")
-gui.Name = "TradingHub"
-gui.ResetOnSpawn = false
-gui.Parent = guiParent
-
+-- Цены в Gems
 local VALUES = {
-    ForcefieldSpeakerman = 30000,
-    TrapMan = 1250,
-    UpgradedTitanCameraman = 2000,
+    forcefieldspeakerman = 30000,
+    shinyforcefieldspeakerman = 95000,
+    trapman = 1250,
+    upgradedtitancameraman = 2000,
+}
+
+-- История пока заполняется только при наличии
+-- подтверждённых процентов изменения цены.
+local HISTORY = {
+    -- ["forcefieldspeakerman"] = "+5% за 7 дней",
 }
 
 local function normalize(s)
-    return tostring(s or ""):gsub("%s+", ""):lower()
+    return tostring(s or "")
+        :lower()
+        :gsub("%s+", "")
+        :gsub("[_%-]", "")
 end
 
-local function getValue(unitName)
+local function formatPrice(n)
+    if n >= 1000000000 then
+        return string.format("%.1fмлрд", n / 1000000000)
+            :gsub("%.", ",")
+    elseif n >= 1000000 then
+        return string.format("%.1fм", n / 1000000)
+            :gsub("%.", ",")
+    elseif n >= 1000 then
+        local v = n / 1000
+        if v == math.floor(v) then
+            return tostring(math.floor(v)) .. "к"
+        end
+        return string.format("%.1fк", v):gsub("%.", ",")
+    end
+    return tostring(n)
+end
+
+local function getValue(unitName, card)
     local key = normalize(unitName)
-    for name, value in pairs(VALUES) do
-        if normalize(name) == key then
-            return value
+
+    -- Проверяем Shiny по названию
+    local isShiny = key:find("shiny", 1, true) ~= nil
+
+    -- Проверяем возможные атрибуты карточки
+    if card then
+        for _, attr in ipairs({
+            "Shiny", "IsShiny", "Variant"
+        }) do
+            local value = card:GetAttribute(attr)
+            if value == true or
+                (type(value) == "string" and
+                value:lower():find("shiny")) then
+                isShiny = true
+            end
         end
     end
+
+    key = key:gsub("shiny", "")
+
+    if isShiny then
+        key = "shiny" .. key
+    end
+
+    return VALUES[key], HISTORY[key]
 end
 
 local function addPrice(card)
@@ -44,59 +88,56 @@ local function addPrice(card)
     local unitName = card:GetAttribute("UnitName")
     if not unitName then return end
 
-    local price = getValue(unitName)
+    local price, history = getValue(unitName, card)
     if not price then return end
 
-    local title = card:FindFirstChild("TradingHubPrice")
-    if not title then
-        title = Instance.new("TextLabel")
-        title.Name = "TradingHubPrice"
-        title.BackgroundTransparency = 0.15
-        title.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
-        title.TextColor3 = Color3.fromRGB(90, 255, 130)
-        title.TextStrokeTransparency = 0.5
-        title.TextSize = 12
-        title.Font = Enum.Font.GothamBold
-        title.Size = UDim2.new(1, -4, 0, 18)
-        title.Position = UDim2.new(0, 2, 1, -20)
-        title.ZIndex = 100
-        title.Parent = card
+    local label = card:FindFirstChild("TradingHubPrice")
+
+    if not label then
+        label = Instance.new("TextLabel")
+        label.Name = "TradingHubPrice"
+        label.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+        label.BackgroundTransparency = 0.15
+        label.TextColor3 = Color3.fromRGB(90, 255, 130)
+        label.TextStrokeTransparency = 0.5
+        label.TextSize = 12
+        label.Font = Enum.Font.GothamBold
+        label.Size = UDim2.new(1, -4, 0, 18)
+        label.Position = UDim2.new(0, 2, 1, -20)
+        label.ZIndex = 100
+        label.Parent = card
     end
 
-    title.Text = tostring(price) .. " Gems"
+    label.Text = formatPrice(price)
+
+    if history then
+        label.Text = label.Text .. " (" .. history .. ")"
+    end
 end
 
 local function scan()
     local pg = player:FindFirstChild("PlayerGui")
     if not pg then return end
 
-    local trading = pg:FindFirstChild("Trading")
-    if not trading then return end
-
-    local frame = trading:FindFirstChild("TradingFrame")
-    if not frame then return end
-
-    local menu = frame:FindFirstChild("TradeMenu")
-    if not menu then return end
-
-    local inventory = menu:FindFirstChild("Inventory")
-    if not inventory then return end
-
-    local units = inventory:FindFirstChild("YourUnits")
-    if not units then return end
-
-    for _, card in ipairs(units:GetChildren()) do
-        addPrice(card)
+    -- Ищем карточки не только в трейде,
+    -- но и в других окнах инвентаря.
+    for _, obj in ipairs(pg:GetDescendants()) do
+        if obj:IsA("GuiObject") and
+            obj:GetAttribute("UnitName") then
+            pcall(addPrice, obj)
+        end
     end
 end
 
 scan()
 
 local pg = player:WaitForChild("PlayerGui")
+
 pg.DescendantAdded:Connect(function(obj)
     task.wait(0.2)
-    if obj:GetAttribute("UnitName") then
-        addPrice(obj)
+    if obj:IsA("GuiObject") and
+        obj:GetAttribute("UnitName") then
+        pcall(addPrice, obj)
     end
 end)
 
