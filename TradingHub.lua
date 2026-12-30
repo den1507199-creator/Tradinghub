@@ -1,14 +1,14 @@
--- TradingHub v1.0
--- Trade value calculator
+
+-- TradingHub v1.1
+-- Automatic inventory card price labels
+-- Source: Game.Guide values
 
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
-local guiParent = game:GetService("CoreGui")
 
+local guiParent = game:GetService("CoreGui")
 pcall(function()
-    if gethui then
-        guiParent = gethui()
-    end
+    if gethui then guiParent = gethui() end
 end)
 
 local old = guiParent:FindFirstChild("TradingHub")
@@ -19,113 +19,87 @@ gui.Name = "TradingHub"
 gui.ResetOnSpawn = false
 gui.Parent = guiParent
 
-local main = Instance.new("Frame", gui)
-main.Size = UDim2.new(0, 310, 0, 390)
-main.Position = UDim2.new(0.5, -155, 0.5, -195)
-main.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
-main.Active = true
-main.Draggable = true
+local VALUES = {
+    ForcefieldSpeakerman = 30000,
+    TrapMan = 1250,
+    UpgradedTitanCameraman = 2000,
+}
 
-local function label(parent, text, pos, size)
-    local l = Instance.new("TextLabel", parent)
-    l.Size = size
-    l.Position = pos
-    l.BackgroundTransparency = 1
-    l.Text = text
-    l.TextColor3 = Color3.new(1,1,1)
-    l.TextScaled = true
-    return l
+local function normalize(s)
+    return tostring(s or ""):gsub("%s+", ""):lower()
 end
 
-label(main, "TradingHub", UDim2.new(0,0,0,5), UDim2.new(1,0,0,30))
-
-local nameBox = Instance.new("TextBox", main)
-nameBox.PlaceholderText = "Название юнита"
-nameBox.Text = ""
-nameBox.Position = UDim2.new(0,10,0,45)
-nameBox.Size = UDim2.new(1,-20,0,35)
-nameBox.TextScaled = true
-
-local minBox = Instance.new("TextBox", main)
-minBox.PlaceholderText = "Минимальная цена"
-minBox.Text = ""
-minBox.Position = UDim2.new(0,10,0,85)
-minBox.Size = UDim2.new(1,-20,0,35)
-minBox.TextScaled = true
-
-local maxBox = Instance.new("TextBox", main)
-maxBox.PlaceholderText = "Максимальная цена"
-maxBox.Text = ""
-maxBox.Position = UDim2.new(0,10,0,125)
-maxBox.Size = UDim2.new(1,-20,0,35)
-maxBox.TextScaled = true
-
-local your = {}
-local their = {}
-
-local function total(t)
-    local a,b = 0,0
-    for _,v in ipairs(t) do
-        a = a + v[1]
-        b = b + v[2]
+local function getValue(unitName)
+    local key = normalize(unitName)
+    for name, value in pairs(VALUES) do
+        if normalize(name) == key then
+            return value
+        end
     end
-    return a,b
 end
 
-local result = label(main, "Твоя сторона: 0\nДругая сторона: 0\nВыгода: 0", 
-    UDim2.new(0,10,0,180), UDim2.new(1,-20,0,90))
+local function addPrice(card)
+    if not card:IsA("GuiObject") then return end
 
-local function update()
-    local a,b = total(your)
-    local c,d = total(their)
-    result.Text = "Ты отдаёшь: "..a.." - "..b..
-        "\nДругой отдаёт: "..c.." - "..d..
-        "\nВыгода: "..(c-b).." - "..(d-a)
-end
+    local unitName = card:GetAttribute("UnitName")
+    if not unitName then return end
 
-local function add(list)
-    local name = nameBox.Text
-    local mn = tonumber(minBox.Text)
-    local mx = tonumber(maxBox.Text)
+    local price = getValue(unitName)
+    if not price then return end
 
-    if name == "" or not mn or not mx or mn < 0 or mx < mn then
-        result.Text = "Проверь название и цены!"
-        return
+    local title = card:FindFirstChild("TradingHubPrice")
+    if not title then
+        title = Instance.new("TextLabel")
+        title.Name = "TradingHubPrice"
+        title.BackgroundTransparency = 0.15
+        title.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+        title.TextColor3 = Color3.fromRGB(90, 255, 130)
+        title.TextStrokeTransparency = 0.5
+        title.TextSize = 12
+        title.Font = Enum.Font.GothamBold
+        title.Size = UDim2.new(1, -4, 0, 18)
+        title.Position = UDim2.new(0, 2, 1, -20)
+        title.ZIndex = 100
+        title.Parent = card
     end
 
-    table.insert(list, {mn,mx})
-    nameBox.Text = ""
-    minBox.Text = ""
-    maxBox.Text = ""
-    update()
+    title.Text = tostring(price) .. " Gems"
 end
 
-local function button(text, y, callback)
-    local b = Instance.new("TextButton", main)
-    b.Size = UDim2.new(0.48,0,0,35)
-    b.Position = UDim2.new(y == 320 and 0.02 or 0.50,0,0,y)
-    b.Text = text
-    b.TextScaled = true
-    b.BackgroundColor3 = Color3.fromRGB(65,65,100)
-    b.TextColor3 = Color3.new(1,1,1)
-    b.MouseButton1Click:Connect(callback)
+local function scan()
+    local pg = player:FindFirstChild("PlayerGui")
+    if not pg then return end
+
+    local trading = pg:FindFirstChild("Trading")
+    if not trading then return end
+
+    local frame = trading:FindFirstChild("TradingFrame")
+    if not frame then return end
+
+    local menu = frame:FindFirstChild("TradeMenu")
+    if not menu then return end
+
+    local inventory = menu:FindFirstChild("Inventory")
+    if not inventory then return end
+
+    local units = inventory:FindFirstChild("YourUnits")
+    if not units then return end
+
+    for _, card in ipairs(units:GetChildren()) do
+        addPrice(card)
+    end
 end
 
-button("Добавить себе", 280, function()
-    add(your)
+scan()
+
+local pg = player:WaitForChild("PlayerGui")
+pg.DescendantAdded:Connect(function(obj)
+    task.wait(0.2)
+    if obj:GetAttribute("UnitName") then
+        addPrice(obj)
+    end
 end)
 
-button("Добавить другому", 320, function()
-    add(their)
-end)
-
-local clear = Instance.new("TextButton", main)
-clear.Size = UDim2.new(0.96,0,0,30)
-clear.Position = UDim2.new(0.02,0,0,360)
-clear.Text = "Очистить всё"
-clear.TextScaled = true
-clear.MouseButton1Click:Connect(function()
-    table.clear(your)
-    table.clear(their)
-    update()
-end)
+while task.wait(2) do
+    pcall(scan)
+end
