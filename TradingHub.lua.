@@ -1,0 +1,357 @@
+
+--[[
+    TradingHub v0.1
+    Toilet Tower Defense
+    Delta Executor
+]]
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+
+-- Удаляем предыдущую версию
+pcall(function()
+    CoreGui:FindFirstChild("TradingHub"):Destroy()
+end)
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "TradingHub"
+gui.ResetOnSpawn = false
+gui.Parent = CoreGui
+
+local function create(class, parent, props)
+    local obj = Instance.new(class)
+    for k, v in pairs(props) do
+        obj[k] = v
+    end
+    obj.Parent = parent
+    return obj
+end
+
+local function corner(obj, radius)
+    create("UICorner", obj, {
+        CornerRadius = UDim.new(0, radius)
+    })
+end
+
+local main = create("Frame", gui, {
+    Size = UDim2.fromOffset(510, 460),
+    Position = UDim2.new(0.5, -255, 0.5, -230),
+    BackgroundColor3 = Color3.fromRGB(19, 21, 31),
+    BorderSizePixel = 0,
+    Active = true,
+    Draggable = true
+})
+corner(main, 14)
+
+create("UIStroke", main, {
+    Color = Color3.fromRGB(0, 190, 255),
+    Thickness = 2
+})
+
+local header = create("TextLabel", main, {
+    Size = UDim2.new(1, -50, 0, 45),
+    Position = UDim2.fromOffset(12, 3),
+    BackgroundTransparency = 1,
+    Text = "TradingHub",
+    TextColor3 = Color3.fromRGB(0, 200, 255),
+    TextSize = 27,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left
+})
+
+local close = create("TextButton", main, {
+    Size = UDim2.fromOffset(35, 35),
+    Position = UDim2.new(1, -42, 0, 7),
+    BackgroundColor3 = Color3.fromRGB(180, 45, 55),
+    Text = "X",
+    TextColor3 = Color3.new(1,1,1),
+    TextSize = 18,
+    Font = Enum.Font.GothamBold
+})
+corner(close, 8)
+
+close.MouseButton1Click:Connect(function()
+    gui:Destroy()
+end)
+
+local subtitle = create("TextLabel", main, {
+    Size = UDim2.new(1, -20, 0, 22),
+    Position = UDim2.fromOffset(10, 43),
+    BackgroundTransparency = 1,
+    Text = "TOILET TOWER DEFENSE  |  TRADE CALCULATOR",
+    TextColor3 = Color3.fromRGB(145, 155, 175),
+    TextSize = 11,
+    Font = Enum.Font.GothamBold
+})
+
+-- Поля ввода
+
+local function textbox(parent, placeholder, position, width)
+    local box = create("TextBox", parent, {
+        Size = UDim2.fromOffset(width, 34),
+        Position = position,
+        BackgroundColor3 = Color3.fromRGB(35, 39, 54),
+        TextColor3 = Color3.new(1,1,1),
+        PlaceholderColor3 = Color3.fromRGB(145,145,160),
+        PlaceholderText = placeholder,
+        Text = "",
+        TextSize = 13,
+        Font = Enum.Font.Gotham,
+        ClearTextOnFocus = false
+    })
+    corner(box, 7)
+    return box
+end
+
+local nameBox = textbox(main, "Unit name", UDim2.fromOffset(12, 78), 190)
+local lowBox = textbox(main, "Min value", UDim2.fromOffset(210, 78), 85)
+local highBox = textbox(main, "Max value", UDim2.fromOffset(303, 78), 85)
+
+local function parseValue(str)
+    str = tostring(str):upper():gsub(",", ""):gsub("%s+", "")
+
+    local suffix = str:sub(-1)
+    local number = tonumber(str)
+
+    if suffix == "K" then
+        number = tonumber(str:sub(1,-2))
+        return number and number * 1000
+    elseif suffix == "M" then
+        number = tonumber(str:sub(1,-2))
+        return number and number * 1000000
+    elseif suffix == "B" then
+        number = tonumber(str:sub(1,-2))
+        return number and number * 1000000000
+    end
+
+    return number
+end
+
+local function formatValue(n)
+    local abs = math.abs(n)
+    local suffix = ""
+
+    if abs >= 1000000000 then
+        n = n / 1000000000
+        suffix = "B"
+    elseif abs >= 1000000 then
+        n = n / 1000000
+        suffix = "M"
+    elseif abs >= 1000 then
+        n = n / 1000
+        suffix = "K"
+    end
+
+    return string.format("%.2f", n):gsub("%.?0+$", "") .. suffix
+end
+
+-- Стороны трейда
+
+local give = {}
+local receive = {}
+
+local function total(items)
+    local min, max = 0, 0
+    for _, item in ipairs(items) do
+        min = min + item.low
+        max = max + item.high
+    end
+    return min, max
+end
+
+local result = create("TextLabel", main, {
+    Size = UDim2.new(1, -24, 0, 75),
+    Position = UDim2.fromOffset(12, 365),
+    BackgroundColor3 = Color3.fromRGB(35, 39, 54),
+    Text = "Add units to calculate the trade",
+    TextColor3 = Color3.new(1,1,1),
+    TextSize = 15,
+    Font = Enum.Font.GothamBold
+})
+corner(result, 9)
+
+local function refresh()
+    local gl, gh = total(give)
+    local rl, rh = total(receive)
+
+    local profitMin = rl - gh
+    local profitMax = rh - gl
+
+    local status = "EVEN"
+    local color = Color3.fromRGB(220, 190, 70)
+
+    if profitMin > 0 then
+        status = "WIN"
+        color = Color3.fromRGB(40, 220, 120)
+    elseif profitMax < 0 then
+        status = "LOSS"
+        color = Color3.fromRGB(255, 75, 75)
+    end
+
+    result.TextColor3 = color
+    result.Text = "YOU GIVE: " .. formatValue(gl) .. " - " .. formatValue(gh)
+        .. "\nYOU RECEIVE: " .. formatValue(rl) .. " - " .. formatValue(rh)
+        .. "\nPROFIT: " .. formatValue(profitMin) .. " / " .. formatValue(profitMax)
+        .. "\n" .. status
+end
+
+local function makeList(title, x, color, data)
+    create("TextLabel", main, {
+        Size = UDim2.fromOffset(235, 26),
+        Position = UDim2.fromOffset(x, 123),
+        BackgroundTransparency = 1,
+        Text = title,
+        TextColor3 = color,
+        TextSize = 16,
+        Font = Enum.Font.GothamBold
+    })
+
+    local scroll = create("ScrollingFrame", main, {
+        Size = UDim2.fromOffset(235, 145),
+        Position = UDim2.fromOffset(x, 151),
+        BackgroundColor3 = Color3.fromRGB(29, 32, 44),
+        BorderSizePixel = 0,
+        ScrollBarThickness = 4,
+        CanvasSize = UDim2.new(0,0,0,0)
+    })
+    corner(scroll, 8)
+
+    local layout = create("UIListLayout", scroll, {
+        Padding = UDim.new(0, 4),
+        SortOrder = Enum.SortOrder.LayoutOrder
+    })
+
+    layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        scroll.CanvasSize = UDim2.fromOffset(0, layout.AbsoluteContentSize.Y + 8)
+    end)
+
+    local function render()
+        for _, child in ipairs(scroll:GetChildren()) do
+            if child:IsA("TextButton") then
+                child:Destroy()
+            end
+        end
+
+        for index, item in ipairs(data) do
+            local row = create("TextButton", scroll, {
+                Size = UDim2.new(1, -8, 0, 38),
+                BackgroundColor3 = Color3.fromRGB(42, 47, 63),
+                Text = item.name .. " | " ..
+                    formatValue(item.low) .. "-" ..
+                    formatValue(item.high) .. "  X",
+                TextColor3 = Color3.new(1,1,1),
+                TextSize = 11,
+                Font = Enum.Font.Gotham
+            })
+            corner(row, 6)
+
+            row.LayoutOrder = index
+
+            row.MouseButton1Click:Connect(function()
+                table.remove(data, index)
+                render()
+                refresh()
+            end)
+        end
+    end
+
+    return render
+end
+
+local renderGive = makeList(
+    "YOU GIVE",
+    12,
+    Color3.fromRGB(255, 110, 110),
+    give
+)
+
+local renderReceive = makeList(
+    "YOU RECEIVE",
+    263,
+    Color3.fromRGB(60, 230, 140),
+    receive
+)
+
+local function addItem(data, render)
+    local name = nameBox.Text
+    local low = parseValue(lowBox.Text)
+    local high = parseValue(highBox.Text)
+
+    if name == "" or not low or not high then
+        result.Text = "Enter name and valid prices!"
+        return
+    end
+
+    if low < 0 or high < low then
+        result.Text = "Invalid price range!"
+        return
+    end
+
+    table.insert(data, {
+        name = name,
+        low = low,
+        high = high
+    })
+
+    nameBox.Text = ""
+    lowBox.Text = ""
+    highBox.Text = ""
+
+    render()
+    refresh()
+end
+
+local addGive = create("TextButton", main, {
+    Size = UDim2.fromOffset(235, 34),
+    Position = UDim2.fromOffset(12, 305),
+    BackgroundColor3 = Color3.fromRGB(175, 55, 65),
+    Text = "+ ADD TO YOUR OFFER",
+    TextColor3 = Color3.new(1,1,1),
+    TextSize = 12,
+    Font = Enum.Font.GothamBold
+})
+corner(addGive, 7)
+
+local addReceive = create("TextButton", main, {
+    Size = UDim2.fromOffset(235, 34),
+    Position = UDim2.fromOffset(263, 305),
+    BackgroundColor3 = Color3.fromRGB(35, 155, 100),
+    Text = "+ ADD TO THEIR OFFER",
+    TextColor3 = Color3.new(1,1,1),
+    TextSize = 12,
+    Font = Enum.Font.GothamBold
+})
+corner(addReceive, 7)
+
+addGive.MouseButton1Click:Connect(function()
+    addItem(give, renderGive)
+end)
+
+addReceive.MouseButton1Click:Connect(function()
+    addItem(receive, renderReceive)
+end)
+
+local clear = create("TextButton", main, {
+    Size = UDim2.fromOffset(100, 27),
+    Position = UDim2.new(1, -112, 1, -33),
+    BackgroundColor3 = Color3.fromRGB(70, 73, 90),
+    Text = "CLEAR ALL",
+    TextColor3 = Color3.new(1,1,1),
+    TextSize = 11,
+    Font = Enum.Font.GothamBold
+})
+corner(clear, 6)
+
+clear.MouseButton1Click:Connect(function()
+    table.clear(give)
+    table.clear(receive)
+    renderGive()
+    renderReceive()
+    refresh()
+end)
+
+refresh()
+
+print("TradingHub v0.1 loaded!")
