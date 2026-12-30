@@ -1,19 +1,19 @@
 
--- TradingHub v1.5
--- Automatic price database + compact UI
+-- TradingHub v1.6
+-- Automatic Game.Guide Values
+-- Regular + Shiny | 572 pages
 
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
 
 local guiParent = game:GetService("CoreGui")
-
 pcall(function()
     if gethui then
         guiParent = gethui()
     end
 end)
 
--- Remove old version
+-- Remove previous version
 local old = guiParent:FindFirstChild("TradingHub")
 if old then old:Destroy() end
 
@@ -27,6 +27,11 @@ local SHINY_VALUES = {}
 local VALUE_URL =
     "https://www.game.guide/toilet-tower-defense-value-list"
 
+local loadedPages = 0
+local totalPages = 0
+local failedPages = 0
+local loadingFinished = false
+
 local function normalize(value)
     return tostring(value or "")
         :lower()
@@ -34,59 +39,180 @@ local function normalize(value)
         :gsub("[^%w]", "")
 end
 
-local function cleanHTML(value)
-    value = value:gsub("<[^>]+>", "")
-    value = value:gsub("&amp;", "&")
-    value = value:gsub("&#39;", "'")
-    value = value:gsub("&quot;", '"')
-    value = value:gsub("&nbsp;", " ")
-    return value
+local function parsePrice(value)
+    if not value then return nil end
+
+    value = tostring(value)
+        :gsub(",", "")
+        :gsub("%s+", "")
+        :upper()
+
+    local number, suffix =
+        value:match("^(%d+%.?%d*)([KMBT]?)$")
+
+    number = tonumber(number)
+    if not number then return nil end
+
+    local multipliers = {
+        K = 1000,
+        M = 1000000,
+        B = 1000000000,
+        T = 1000000000000
+    }
+
+    local result = number * (multipliers[suffix] or 1)
+
+    if result <= 0 then return nil end
+
+    return result
 end
 
-local function loadValues()
-    local success, html = pcall(function()
+local function extractValue(html, label)
+    local pos = html:find(label, 1, true)
+    if not pos then return nil end
+
+    local part = html:sub(pos, pos + 500)
+
+    local raw = part:match(
+        ">([%d][%d,%.]*%s*[KMBTkmbt]?)<"
+    )
+
+    return parsePrice(raw)
+end
+
+local function getSlug(url)
+    local slug = url:match("guide/([^/?#]+)")
+    if not slug then return nil end
+
+    slug = slug:gsub(
+        "%-value%-toilet%-tower%-defense$", ""
+    )
+
+    slug = slug:gsub(
+        "%-value%-in%-toilet%-tower%-defense$", ""
+    )
+
+    slug = slug:gsub("%-value$", "")
+
+    return slug
+end
+
+local function loadValues(statusLabel)
+    statusLabel.Text = "Получение списка юнитов..."
+
+    local success, indexHTML = pcall(function()
         return game:HttpGet(VALUE_URL)
     end)
 
-    if not success or type(html) ~= "string" then
-        warn("[TradingHub] Не удалось загрузить Game.Guide")
+    if not success or type(indexHTML) ~= "string" then
+        statusLabel.Text = "Ошибка загрузки списка"
         return false
     end
 
-    local startPos = html:find("Complete value list", 1, true)
+    local urls = {}
+    local seen = {}
 
-    if not startPos then
-        warn("[TradingHub] Таблица цен не найдена")
-        return false
-    end
+    for href in indexHTML:gmatch('href="([^"]+)"') do
+        local slug =
+            href:match("^https?://www%.game%.guide/([^/?#]+)")
+            or href:match("^/([^/?#]+)")
 
-    local section = html:sub(startPos)
-    local loaded = 0
+        if slug
+            and slug:find("value", 1, true)
+            and not slug:find("value-list", 1, true) then
 
-    -- This parser is a best-effort attempt:
-    -- the site's HTML structure may change.
-    for name, price in section:gmatch(
-        '<a[^>]*>(.-)</a>%s*([%d,]+)'
-    ) do
-        name = cleanHTML(name)
-        name = name:gsub("^%s+", ""):gsub("%s+$", "")
+            local url = "https://www.game.guide/" .. slug
 
-        price = tonumber(price:gsub(",", ""))
-
-        if name ~= "" and price then
-            local key = normalize(name)
-            VALUES[key] = price
-            loaded = loaded + 1
+            if not seen[url] then
+                seen[url] = true
+                table.insert(urls, url)
+            end
         end
     end
 
-    print("[TradingHub] Загружено цен:", loaded)
+    totalPages = #urls
+
+    if totalPages == 0 then
+        statusLabel.Text = "Список юнитов пуст"
+        return false
+    end
+
+    print("[TradingHub] Найдено страниц:", totalPages)
+
+    local loaded = 0
+
+    for i, url in ipairs(urls) do
+        local slug = getSlug(url)
+
+        if slug then
+            local key = normalize(
+                slug:gsub("%-", " ")
+            )
+
+            local ok, page = pcall(function()
+                return game:HttpGet(url)
+            end)
+
+            if ok and type(page) == "string" then
+                local regular =
+                    extractValue(page, "Current Value")
+
+                local shiny =
+                    extractValue(page, "Shiny Value")
+
+                if regular then
+                    VALUES[key] = regular
+                    loaded += 1
+                end
+
+                if shiny then
+                    SHINY_VALUES[key] = shiny
+                end
+            else
+                failedPages += 1
+            end
+        end
+
+        loadedPages = i
+
+        statusLabel.Text =
+            "Загрузка: " .. i .. "/" .. totalPages ..
+            "  •  Цен: " .. loaded
+
+        if i % 25 == 0 then
+            print(
+                "[TradingHub] Прогресс:",
+                i .. "/" .. totalPages,
+                "Цен:",
+                loaded
+            )
+        end
+
+        -- Small pause to avoid flooding the website
+        task.wait(0.25)
+    end
+
+    loadingFinished = true
+
+    statusLabel.Text =
+        "LIVE • Цен: " .. loaded ..
+        " • Ошибок: " .. failedPages
+
+    print("[TradingHub] Загрузка завершена")
+    print("[TradingHub] Regular:", loaded)
+    print("[TradingHub] Shiny:", (function()
+        local count = 0
+        for _ in pairs(SHINY_VALUES) do
+            count += 1
+        end
+        return count
+    end)())
 
     return loaded > 0
 end
 
 -- =====================================
--- FORMAT PRICE
+-- PRICE FORMAT
 -- =====================================
 
 local function formatPrice(n)
@@ -97,9 +223,12 @@ local function formatPrice(n)
     end
 
     local function compact(value, suffix)
-        local rounded = math.floor(value * 100 + 0.5) / 100
+        local rounded =
+            math.floor(value * 100 + 0.5) / 100
+
         local result = string.format("%.2f", rounded)
         result = result:gsub("0+$", ""):gsub("%.$", "")
+
         return result:gsub("%.", ",") .. suffix
     end
 
@@ -107,8 +236,10 @@ local function formatPrice(n)
         return compact(n / 1000, "к")
     elseif n < 1000000000 then
         return compact(n / 1000000, "м")
-    else
+    elseif n < 1000000000000 then
         return compact(n / 1000000000, "млрд")
+    else
+        return compact(n / 1000000000000, "трлн")
     end
 end
 
@@ -188,7 +319,7 @@ local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -16, 0, 17)
 title.Position = UDim2.new(0, 8, 0, 4)
 title.BackgroundTransparency = 1
-title.Text = "TRADING HUB  •  v1.5"
+title.Text = "TRADING HUB  •  v1.6"
 title.TextColor3 = Color3.fromRGB(155, 155, 165)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 10
@@ -210,7 +341,7 @@ local countLabel = Instance.new("TextLabel")
 countLabel.Size = UDim2.new(1, -16, 0, 12)
 countLabel.Position = UDim2.new(0, 8, 0, 45)
 countLabel.BackgroundTransparency = 1
-countLabel.Text = "Поиск юнитов..."
+countLabel.Text = "Подключение..."
 countLabel.TextColor3 = Color3.fromRGB(145, 145, 155)
 countLabel.Font = Enum.Font.Gotham
 countLabel.TextSize = 9
@@ -302,7 +433,7 @@ local function scan()
             local name = card:GetAttribute("UnitName")
 
             if name then
-                found = found + 1
+                found += 1
 
                 pcall(function()
                     addPrice(card)
@@ -312,10 +443,10 @@ local function scan()
                     local price = getValue(name, card)
 
                     if price then
-                        total = total + price
-                        priced = priced + 1
+                        total += price
+                        priced += 1
                     else
-                        unknown = unknown + 1
+                        unknown += 1
                     end
                 end
             end
@@ -325,10 +456,12 @@ local function scan()
     totalLabel.Text =
         "Стоимость: " .. formatPrice(total) .. " 💎"
 
-    countLabel.Text =
-        "Найдено: " .. found ..
-        "  •  С ценой: " .. priced ..
-        "  •  Без цены: " .. unknown
+    if loadingFinished then
+        countLabel.Text =
+            "Найдено: " .. found ..
+            " • С ценой: " .. priced ..
+            " • Без цены: " .. unknown
+    end
 end
 
 -- =====================================
@@ -337,9 +470,13 @@ end
 
 local pg = player:WaitForChild("PlayerGui")
 
-print("[TradingHub] Запуск v1.5")
+print("[TradingHub] Запуск v1.6")
 
-loadValues()
+-- Start loading in background
+task.spawn(function()
+    loadValues(countLabel)
+    scan()
+end)
 
 pg.DescendantAdded:Connect(function(obj)
     task.wait(0.25)
@@ -349,6 +486,7 @@ pg.DescendantAdded:Connect(function(obj)
     end
 end)
 
+-- Update inventory
 while task.wait(2) do
     pcall(scan)
 end
