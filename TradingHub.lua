@@ -1,9 +1,7 @@
+-- TradingHub v1.9
+-- RarityGradient detection + independent filters + event-driven card updates
 
--- TradingHub v1.8
--- Cache fix + rarity filters + improved GUI
-
-local VERSION = "1.8"
-
+local VERSION = "1.9"
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer
@@ -16,160 +14,109 @@ end)
 local old = guiParent:FindFirstChild("TradingHub")
 if old then old:Destroy() end
 
--- SETTINGS
-
 local VALUE_URL = "https://www.game.guide/toilet-tower-defense-value-list"
 local CACHE_FILE = "TradingHub_cache.json"
 local CACHE_TIME = 6 * 60 * 60
 local WORKERS = 5
+local FALLBACK_SCAN_INTERVAL = 12
 
-local VALUES = {}
-local SHINY_VALUES = {}
+local VALUES, SHINY_VALUES = {}, {}
+local loading, loadedCount, totalPages = false, 0, 0
+local dbReady, lastError = false, nil
 
-local loading = false
-local loadedCount = 0
-local totalPages = 0
-local dbReady = false
-local lastError = nil
-
--- Price-type filters and rarity filters are independent.
 local FILTERS = {
-    Regular = true,
-    Shiny = true,
-
-    Mythic = true,
-    Legendary = true,
-    Exclusive = true,
-    Godly = true,
-    Secret = true,
-    Other = true
+    Regular = true, Shiny = true,
+    Common = true, Uncommon = true, Rare = true, Epic = true,
+    Legendary = true, Mythic = true, Exclusive = true,
+    Godly = true, Ultimate = true, Celestial = true
 }
 
--- HELPERS
+local RARITY_ORDER = {
+    "Common", "Uncommon", "Rare", "Epic", "Legendary",
+    "Mythic", "Exclusive", "Godly", "Ultimate", "Celestial"
+}
+
+local RARITY_COLORS = {
+    Common = {{227,227,227}, {177,177,177}},
+    Uncommon = {{0,255,0}, {0,177,0}},
+    Rare = {{0,217,255}, {0,147,177}},
+    Epic = {{217,0,255}, {147,0,177}},
+    Legendary = {{255,255,0}, {177,157,0}},
+    Mythic = {{255,0,0}, {177,0,0}},
+    Exclusive = {{217,147,255}, {217,77,255}},
+    Godly = {{0,0,150}, {0,0,255}},
+    Ultimate = {{255,0,0}, {255,0,255}, {0,0,255}, {0,255,255}, {0,255,0}},
+    Celestial = {{255,0,4}, {255,217,0}}
+}
 
 local function normalize(s)
-    return tostring(s or "")
-        :lower()
-        :gsub("%s+", "")
-        :gsub("[^%w]", "")
+    return tostring(s or ""):lower():gsub("%s+", ""):gsub("[^%w]", "")
 end
 
 local function parsePrice(s)
     if not s then return nil end
-
-    s = tostring(s):upper()
-        :gsub(",", "")
-        :gsub("%s+", "")
-
-    if s == "" or s == "N/A" or s == "NA" then
-        return nil
-    end
-
+    s = tostring(s):upper():gsub(",", ""):gsub("%s+", "")
+    if s == "" or s == "N/A" or s == "NA" then return nil end
     local number = tonumber(s:match("[%d%.]+"))
     if not number then return nil end
-
     local suffix = s:match("[KMBT]$")
-
-    local multiplier = 1
-    if suffix == "K" then multiplier = 1000 end
-    if suffix == "M" then multiplier = 1000000 end
-    if suffix == "B" then multiplier = 1000000000 end
-    if suffix == "T" then multiplier = 1000000000000 end
-
-    return math.floor(number * multiplier)
+    local mult = ({K=1e3, M=1e6, B=1e9, T=1e12})[suffix] or 1
+    return math.floor(number * mult)
 end
 
 local function formatPrice(n)
     n = tonumber(n)
     if not n then return "N/A" end
-
-    local units = {
-        {1000000000000, "T"},
-        {1000000000, "B"},
-        {1000000, "M"},
-        {1000, "K"}
-    }
-
-    for _, unit in ipairs(units) do
+    for _, unit in ipairs({{1e12,"T"},{1e9,"B"},{1e6,"M"},{1e3,"K"}}) do
         if n >= unit[1] then
-            local value = n / unit[1]
-            return string.format("%.2f", value)
-                :gsub("0+$", "")
-                :gsub("%.$", "") .. unit[2]
+            return (string.format("%.2f", n / unit[1]):gsub("0+$", ""):gsub("%.$", "")) .. unit[2]
         end
     end
-
     return tostring(math.floor(n))
 end
 
 local function httpGet(url)
-    local ok, result = pcall(function()
-        return game:HttpGet(url)
-    end)
-
-    if ok and type(result) == "string" and #result > 0 then
-        return result
-    end
-
+    local ok, result = pcall(function() return game:HttpGet(url) end)
+    if ok and type(result) == "string" and #result > 0 then return result end
     return nil
 end
 
--- CACHE
-
 local function saveCache()
     if not writefile then return end
-
-    local data = {
-        savedAt = os.time(),
-        values = VALUES,
-        shiny = SHINY_VALUES
-    }
-
     pcall(function()
-        writefile(CACHE_FILE, HttpService:JSONEncode(data))
+        writefile(CACHE_FILE, HttpService:JSONEncode({
+            savedAt=os.time(),
+            values=VALUES,
+            shiny=SHINY_VALUES
+        }))
     end)
 end
 
 local function loadCache()
-    if not isfile or not readfile then
-        return false
-    end
-
+    if not isfile or not readfile then return false end
     local ok, result = pcall(function()
-        if not isfile(CACHE_FILE) then
-            return nil
-        end
-
+        if not isfile(CACHE_FILE) then return nil end
         return HttpService:JSONDecode(readfile(CACHE_FILE))
     end)
 
-    if not ok or type(result) ~= "table" then
-        return false
-    end
-
-    if type(result.values) ~= "table"
+    if not ok or type(result) ~= "table"
+        or type(result.values) ~= "table"
         or type(result.shiny) ~= "table" then
         return false
     end
 
-    VALUES = result.values
-    SHINY_VALUES = result.shiny
-
+    VALUES, SHINY_VALUES = result.values, result.shiny
     dbReady = next(VALUES) ~= nil
 
     local age = os.time() - (tonumber(result.savedAt) or 0)
-
     return dbReady and age >= 0 and age < CACHE_TIME
 end
-
--- VALUE PARSER
 
 local function extractValue(html, label)
     local pos = html:find(label, 1, true)
     if not pos then return nil end
 
-    local part = html:sub(pos, pos + 900)
-
+    local part = html:sub(pos, pos + 1100)
     local raw = part:match(">([%d][%d,%.]*%s*[KMBTkmbt]?)<")
 
     if not raw then
@@ -184,11 +131,9 @@ local function getSlug(url)
     url = url:gsub("^https?://game%.guide/", "")
     url = url:gsub("%?.*$", "")
     url = url:gsub("/$", "")
-
     url = url:gsub("%-value%-in%-toilet%-tower%-defense$", "")
     url = url:gsub("%-value%-toilet%-tower%-defense$", "")
     url = url:gsub("%-value$", "")
-
     return normalize(url)
 end
 
@@ -196,14 +141,13 @@ local function getPages()
     local html = httpGet(VALUE_URL)
     if not html then return {} end
 
-    local pages = {}
-    local seen = {}
+    local pages, seen = {}, {}
 
     for href in html:gmatch('href=["\']([^"\']+)["\']') do
         if href:find("value%-toilet%-tower%-defense")
             and not href:find("value%-list") then
 
-            if href:sub(1, 1) == "/" then
+            if href:sub(1,1) == "/" then
                 href = "https://www.game.guide" .. href
             end
 
@@ -211,10 +155,9 @@ local function getPages()
 
             if slug ~= "" and not seen[slug] then
                 seen[slug] = true
-
                 table.insert(pages, {
-                    url = href,
-                    key = slug
+                    url=href,
+                    key=slug
                 })
             end
         end
@@ -230,23 +173,16 @@ local function downloadPage(page)
     local regular = extractValue(html, "Current Value")
     local shiny = extractValue(html, "Shiny Value")
 
-    if regular then
-        VALUES[page.key] = regular
-    end
-
-    if shiny then
-        SHINY_VALUES[page.key] = shiny
-    end
+    if regular then VALUES[page.key] = regular end
+    if shiny then SHINY_VALUES[page.key] = shiny end
 
     return regular ~= nil or shiny ~= nil
 end
 
--- DATABASE LOADER
-
 local function refreshDatabase()
     if loading then return end
-    loading = true
-    lastError = nil
+
+    loading, lastError = true, nil
 
     task.spawn(function()
         local ok, err = pcall(function()
@@ -256,18 +192,15 @@ local function refreshDatabase()
                 error("Не удалось получить список страниц")
             end
 
-            totalPages = #pages
-            loadedCount = 0
+            totalPages, loadedCount = #pages, 0
 
-            local nextIndex = 0
-            local completed = 0
+            local nextIndex, completed = 0, 0
 
             local function worker()
                 while true do
                     nextIndex += 1
-                    local index = nextIndex
+                    local page = pages[nextIndex]
 
-                    local page = pages[index]
                     if not page then break end
 
                     pcall(downloadPage, page)
@@ -279,10 +212,8 @@ local function refreshDatabase()
                 end
             end
 
-            local tasks = {}
-
-            for i = 1, WORKERS do
-                tasks[i] = task.spawn(worker)
+            for _ = 1, WORKERS do
+                task.spawn(worker)
             end
 
             while completed < #pages do
@@ -295,20 +226,16 @@ local function refreshDatabase()
 
             dbReady = true
             saveCache()
-
-            print("[TradingHub] Загружено страниц:", completed)
         end)
 
         if not ok then
             lastError = tostring(err)
-            warn("[TradingHub] Ошибка обновления:", err)
+            warn("[TradingHub] Ошибка обновления: " .. lastError)
         end
 
         loading = false
     end)
 end
-
--- SHINY DETECTION
 
 local function getShiny(card, name)
     if normalize(name):find("shiny", 1, true) then
@@ -316,11 +243,8 @@ local function getShiny(card, name)
     end
 
     for _, attr in ipairs({
-        "Shiny",
-        "IsShiny",
-        "Is_Shiny",
-        "Variant",
-        "UnitVariant"
+        "Shiny", "IsShiny", "Is_Shiny",
+        "Variant", "UnitVariant"
     }) do
         local value = card:GetAttribute(attr)
 
@@ -333,66 +257,54 @@ local function getShiny(card, name)
     end
 
     for _, obj in ipairs(card:GetDescendants()) do
-        if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-            if obj.Text:lower():find("shiny", 1, true) then
-                return true
-            end
+        if (obj:IsA("TextLabel") or obj:IsA("TextButton"))
+            and obj.Text:lower():find("shiny", 1, true) then
+            return true
         end
     end
 
     return false
 end
 
--- RARITY DETECTION
+local function colorMatches(color, rgb)
+    local r = math.floor(color.R * 255 + 0.5)
+    local g = math.floor(color.G * 255 + 0.5)
+    local b = math.floor(color.B * 255 + 0.5)
 
-local RARITIES = {
-    "Mythic",
-    "Legendary",
-    "Exclusive",
-    "Godly",
-    "Secret"
-}
-
-local function getRarity(card)
-    for _, attr in ipairs({
-        "Rarity",
-        "UnitRarity",
-        "Tier"
-    }) do
-        local value = card:GetAttribute(attr)
-
-        if value then
-            local text = tostring(value):lower()
-
-            for _, rarity in ipairs(RARITIES) do
-                if text:find(rarity:lower(), 1, true) then
-                    return rarity
-                end
-            end
-        end
-    end
-
-    for _, obj in ipairs(card:GetDescendants()) do
-        if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-            local text = obj.Text:lower()
-
-            for _, rarity in ipairs(RARITIES) do
-                if text == rarity:lower() then
-                    return rarity
-                end
-            end
-        end
-    end
-
-    return "Other"
+    return math.abs(r-rgb[1]) <= 2
+        and math.abs(g-rgb[2]) <= 2
+        and math.abs(b-rgb[3]) <= 2
 end
 
--- PRICE LOOKUP
+local function getRarity(card)
+    local gradient = card:FindFirstChild("RarityGradient", true)
+
+    if not gradient or not gradient:IsA("UIGradient") then
+        return "Unknown"
+    end
+
+    local points = gradient.Color.Keypoints
+
+    for rarity, expected in pairs(RARITY_COLORS) do
+        if #points == #expected then
+            local match = true
+
+            for i, rgb in ipairs(expected) do
+                if not colorMatches(points[i].Value, rgb) then
+                    match = false
+                    break
+                end
+            end
+
+            if match then return rarity end
+        end
+    end
+
+    return "Unknown"
+end
 
 local function getUnitKey(name)
-    local key = normalize(name)
-    key = key:gsub("shiny", "")
-    return key
+    return normalize(name):gsub("shiny", "")
 end
 
 local function getValue(name, card)
@@ -405,20 +317,16 @@ local function getValue(name, card)
     return VALUES[key]
 end
 
--- FILTER CHECK
-
 local function isPriceVisible(card, name)
     local shiny = getShiny(card, name)
     local rarity = getRarity(card)
 
     if shiny then
-        return FILTERS.Shiny and FILTERS[rarity]
+        return FILTERS.Shiny and FILTERS[rarity] == true
     end
 
-    return FILTERS.Regular and FILTERS[rarity]
+    return FILTERS.Regular and FILTERS[rarity] == true
 end
-
--- GUI
 
 local screen = Instance.new("ScreenGui")
 screen.Name = "TradingHub"
@@ -439,99 +347,101 @@ local function stroke(obj, color)
     s.Parent = obj
 end
 
--- TOTAL PANEL
-
 local panel = Instance.new("Frame")
 panel.Name = "InventoryPanel"
 panel.Size = UDim2.new(0, 245, 0, 66)
 panel.Position = UDim2.new(0.5, -122, 1, -88)
-panel.BackgroundColor3 = Color3.fromRGB(19, 20, 26)
+panel.BackgroundColor3 = Color3.fromRGB(19,20,26)
 panel.BorderSizePixel = 0
 panel.Visible = false
 panel.Parent = screen
 corner(panel, 12)
-stroke(panel, Color3.fromRGB(75, 75, 95))
+stroke(panel, Color3.fromRGB(75,75,95))
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -16, 0, 17)
-title.Position = UDim2.new(0, 9, 0, 5)
+title.Size = UDim2.new(1,-16,0,17)
+title.Position = UDim2.new(0,9,0,5)
 title.BackgroundTransparency = 1
 title.Text = "TRADING HUB  •  v" .. VERSION
-title.TextColor3 = Color3.fromRGB(170, 175, 190)
+title.TextColor3 = Color3.fromRGB(170,175,190)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 10
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = panel
 
 local totalLabel = Instance.new("TextLabel")
-totalLabel.Size = UDim2.new(1, -16, 0, 22)
-totalLabel.Position = UDim2.new(0, 9, 0, 23)
+totalLabel.Size = UDim2.new(1,-16,0,22)
+totalLabel.Position = UDim2.new(0,9,0,23)
 totalLabel.BackgroundTransparency = 1
-totalLabel.Text = "Загрузка базы..."
-totalLabel.TextColor3 = Color3.fromRGB(245, 210, 110)
+totalLabel.Text = "Подготовка базы..."
+totalLabel.TextColor3 = Color3.fromRGB(245,210,110)
 totalLabel.Font = Enum.Font.GothamBold
 totalLabel.TextSize = 16
 totalLabel.TextXAlignment = Enum.TextXAlignment.Left
 totalLabel.Parent = panel
 
 local countLabel = Instance.new("TextLabel")
-countLabel.Size = UDim2.new(1, -16, 0, 13)
-countLabel.Position = UDim2.new(0, 9, 0, 47)
+countLabel.Size = UDim2.new(1,-16,0,13)
+countLabel.Position = UDim2.new(0,9,0,47)
 countLabel.BackgroundTransparency = 1
-countLabel.Text = "Подготовка..."
-countLabel.TextColor3 = Color3.fromRGB(145, 150, 165)
+countLabel.Text = "Ожидание..."
+countLabel.TextColor3 = Color3.fromRGB(145,150,165)
 countLabel.Font = Enum.Font.Gotham
 countLabel.TextSize = 9
 countLabel.TextXAlignment = Enum.TextXAlignment.Left
 countLabel.Parent = panel
 
--- FILTER BUTTON
-
 local settingsButton = Instance.new("TextButton")
 settingsButton.Name = "SettingsButton"
-settingsButton.Size = UDim2.new(0, 38, 0, 38)
-settingsButton.Position = UDim2.new(1, -50, 0, 110)
-settingsButton.BackgroundColor3 = Color3.fromRGB(24, 25, 32)
+settingsButton.Size = UDim2.new(0,38,0,38)
+settingsButton.Position = UDim2.new(1,-50,0,110)
+settingsButton.BackgroundColor3 = Color3.fromRGB(24,25,32)
 settingsButton.Text = "⚙"
-settingsButton.TextColor3 = Color3.fromRGB(230, 230, 240)
+settingsButton.TextColor3 = Color3.fromRGB(230,230,240)
 settingsButton.TextSize = 21
 settingsButton.Font = Enum.Font.GothamBold
 settingsButton.Parent = screen
 corner(settingsButton, 12)
-stroke(settingsButton, Color3.fromRGB(80, 80, 100))
+stroke(settingsButton, Color3.fromRGB(80,80,100))
 
 local settings = Instance.new("Frame")
 settings.Name = "Filters"
-settings.Size = UDim2.new(0, 205, 0, 285)
-settings.Position = UDim2.new(1, -215, 0, 155)
-settings.BackgroundColor3 = Color3.fromRGB(19, 20, 26)
+settings.Size = UDim2.new(0,225,0,340)
+settings.Position = UDim2.new(1,-235,0,155)
+settings.BackgroundColor3 = Color3.fromRGB(19,20,26)
 settings.BorderSizePixel = 0
 settings.Visible = false
 settings.Parent = screen
 corner(settings, 13)
-stroke(settings, Color3.fromRGB(75, 75, 95))
+stroke(settings, Color3.fromRGB(75,75,95))
 
 local settingsTitle = Instance.new("TextLabel")
-settingsTitle.Size = UDim2.new(1, -20, 0, 30)
-settingsTitle.Position = UDim2.new(0, 10, 0, 7)
+settingsTitle.Size = UDim2.new(1,-20,0,30)
+settingsTitle.Position = UDim2.new(0,10,0,7)
 settingsTitle.BackgroundTransparency = 1
 settingsTitle.Text = "НАСТРОЙКИ ЦЕН"
-settingsTitle.TextColor3 = Color3.fromRGB(235, 235, 245)
+settingsTitle.TextColor3 = Color3.fromRGB(235,235,245)
 settingsTitle.Font = Enum.Font.GothamBold
 settingsTitle.TextSize = 12
 settingsTitle.TextXAlignment = Enum.TextXAlignment.Left
 settingsTitle.Parent = settings
 
-local filterNames = {
-    "Regular",
-    "Shiny",
-    "Mythic",
-    "Legendary",
-    "Exclusive",
-    "Godly",
-    "Secret",
-    "Other"
-}
+local filterScroll = Instance.new("ScrollingFrame")
+filterScroll.Size = UDim2.new(1,-12,1,-45)
+filterScroll.Position = UDim2.new(0,6,0,39)
+filterScroll.BackgroundTransparency = 1
+filterScroll.BorderSizePixel = 0
+filterScroll.ScrollBarThickness = 3
+filterScroll.CanvasSize = UDim2.new(0,0,0,0)
+filterScroll.Parent = settings
+
+local updateTrackedPrices
+
+local filterNames = {"Regular", "Shiny"}
+
+for _, rarity in ipairs(RARITY_ORDER) do
+    table.insert(filterNames, rarity)
+end
 
 local filterButtons = {}
 
@@ -541,20 +451,21 @@ local function updateFilterButton(name)
 
     button.Text = (FILTERS[name] and "●  " or "○  ") .. name
     button.TextColor3 = FILTERS[name]
-        and Color3.fromRGB(125, 220, 165)
-        or Color3.fromRGB(145, 150, 165)
+        and Color3.fromRGB(125,220,165)
+        or Color3.fromRGB(145,150,165)
 end
 
 for i, name in ipairs(filterNames) do
     local button = Instance.new("TextButton")
-    button.Size = UDim2.new(1, -20, 0, 26)
-    button.Position = UDim2.new(0, 10, 0, 39 + (i - 1) * 29)
-    button.BackgroundColor3 = Color3.fromRGB(29, 30, 38)
+    button.Size = UDim2.new(1,-8,0,26)
+    button.Position = UDim2.new(0,4,0,(i-1)*29)
+    button.BackgroundColor3 = Color3.fromRGB(29,30,38)
     button.BorderSizePixel = 0
     button.Font = Enum.Font.GothamMedium
     button.TextSize = 11
     button.TextXAlignment = Enum.TextXAlignment.Left
-    button.Parent = settings
+    button.Parent = filterScroll
+
     corner(button, 7)
 
     filterButtons[name] = button
@@ -566,11 +477,13 @@ for i, name in ipairs(filterNames) do
     end)
 end
 
+filterScroll.CanvasSize = UDim2.new(0,0,0,#filterNames*29)
+
 settingsButton.MouseButton1Click:Connect(function()
     settings.Visible = not settings.Visible
 end)
 
--- CARD PRICE LABEL
+local trackedCards = setmetatable({}, {__mode="k"})
 
 local function addPrice(card)
     if not card:IsA("GuiObject") then return end
@@ -578,30 +491,29 @@ local function addPrice(card)
     local name = card:GetAttribute("UnitName")
     if not name then return end
 
+    trackedCards[card] = true
+
     local label = card:FindFirstChild("TradingHubPrice")
 
     if not label then
         label = Instance.new("TextLabel")
         label.Name = "TradingHubPrice"
-
-        label.AnchorPoint = Vector2.new(1, 0)
-        label.Position = UDim2.new(1, -3, 0, 3)
-        label.Size = UDim2.new(0, 62, 0, 16)
-
-        label.BackgroundColor3 = Color3.fromRGB(14, 15, 20)
-        label.BackgroundTransparency = 0.12
-        label.BorderSizePixel = 0
-        label.Font = Enum.Font.GothamBold
-        label.TextSize = 9
-        label.TextScaled = true
-        label.TextWrapped = false
-        label.ZIndex = card.ZIndex + 10
         label.Parent = card
-
         corner(label, 5)
-        stroke(label, Color3.fromRGB(75, 75, 90))
+        stroke(label, Color3.fromRGB(75,75,90))
     end
 
+    label.AnchorPoint = Vector2.new(1,0)
+    label.Position = UDim2.new(1,-3,0,3)
+    label.Size = UDim2.new(0,58,0,15)
+    label.BackgroundColor3 = Color3.fromRGB(14,15,20)
+    label.BackgroundTransparency = 0.12
+    label.BorderSizePixel = 0
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 9
+    label.TextScaled = true
+    label.TextWrapped = false
+    label.ZIndex = card.ZIndex + 10
     label.Visible = isPriceVisible(card, name)
 
     if not label.Visible then return end
@@ -609,30 +521,25 @@ local function addPrice(card)
     local price = getValue(name, card)
 
     if price then
-        label.Text = formatPrice(price)
-
-        if getShiny(card, name) then
-            label.TextColor3 = Color3.fromRGB(205, 155, 255)
-        else
-            label.TextColor3 = Color3.fromRGB(235, 220, 175)
-        end
+        label.Text = formatPrice(price) .. " 💎"
+        label.TextColor3 = getShiny(card, name)
+            and Color3.fromRGB(205,155,255)
+            or Color3.fromRGB(235,220,175)
     else
         label.Text = "Нет цены"
-        label.TextColor3 = Color3.fromRGB(180, 180, 190)
+        label.TextColor3 = Color3.fromRGB(180,180,190)
     end
 end
-
--- INVENTORY DETECTION
 
 local function isTradeCard(card, pg)
     local current = card
 
     while current and current ~= pg do
-        local name = current.Name:lower()
+        local n = current.Name:lower()
 
-        if name:find("marketplace")
-            or name:find("tradingframe")
-            or name:find("trademenu") then
+        if n:find("marketplace")
+            or n:find("tradingframe")
+            or n:find("trademenu") then
             return true
         end
 
@@ -651,12 +558,11 @@ local function isInventoryOpen(pg)
 
     for _, obj in ipairs(pg:GetDescendants()) do
         if obj:IsA("GuiObject") then
-            local name = obj.Name:lower()
+            local n = obj.Name:lower()
 
-            if name:find("inventory") or name:find("yourunits") then
-                if obj.Visible then
-                    return true
-                end
+            if (n:find("inventory") or n:find("yourunits"))
+                and obj.Visible then
+                return true
             end
         end
     end
@@ -664,16 +570,21 @@ local function isInventoryOpen(pg)
     return false
 end
 
--- SCANNER
+updateTrackedPrices = function()
+    for card in pairs(trackedCards) do
+        if card and card.Parent then
+            pcall(addPrice, card)
+        else
+            trackedCards[card] = nil
+        end
+    end
+end
 
 local function scan()
     local pg = player:FindFirstChild("PlayerGui")
     if not pg then return end
 
-    local total = 0
-    local priced = 0
-    local unknown = 0
-    local found = 0
+    local total, priced, unknown, found = 0,0,0,0
 
     for _, card in ipairs(pg:GetDescendants()) do
         if card:IsA("GuiObject") then
@@ -681,7 +592,6 @@ local function scan()
 
             if name then
                 found += 1
-
                 pcall(addPrice, card)
 
                 if not isTradeCard(card, pg) then
@@ -707,7 +617,7 @@ local function scan()
             .. "  •  Без цены: " .. unknown
     elseif loading then
         totalLabel.Text = "Загрузка базы..."
-        countLabel.Text = loadedCount .. " / " .. totalPages
+        countLabel.Text = loadedCount .. " / " .. totalPages .. " страниц"
     elseif lastError then
         totalLabel.Text = "Ошибка загрузки"
         countLabel.Text = "Проверь подключение"
@@ -717,8 +627,6 @@ local function scan()
     end
 end
 
--- START
-
 print("[TradingHub] Запуск v" .. VERSION)
 
 local cacheFresh = loadCache()
@@ -726,36 +634,36 @@ local cacheFresh = loadCache()
 if cacheFresh then
     print("[TradingHub] Используется свежий кэш")
 else
-    print("[TradingHub] Кэш отсутствует или устарел")
-end
-
--- IMPORTANT: only download pages when cache is stale.
-if not cacheFresh then
+    print("[TradingHub] Кэш отсутствует или устарел; обновление в фоне")
     task.spawn(refreshDatabase)
 end
 
 local pg = player:WaitForChild("PlayerGui")
 
 pg.DescendantAdded:Connect(function(obj)
-    task.wait(0.15)
-
     if obj:IsA("GuiObject") then
-        pcall(addPrice, obj)
+        task.delay(0.15, function()
+            if obj.Parent then
+                pcall(addPrice, obj)
+            end
+        end)
     end
 end)
 
+for _, button in pairs(filterButtons) do
+    button.MouseButton1Click:Connect(function()
+        task.defer(updateTrackedPrices)
+    end)
+end
+
 task.spawn(function()
-    while task.wait(2) do
+    while task.wait(FALLBACK_SCAN_INTERVAL) do
         pcall(scan)
     end
 end)
 
-task.spawn(function()
-    while task.wait(0.5) do
-        if loading then
-            pcall(scan)
-        end
-    end
+task.defer(function()
+    pcall(scan)
 end)
 
 print("[TradingHub] Интерфейс v" .. VERSION .. " запущен")
