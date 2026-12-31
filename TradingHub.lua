@@ -1,7 +1,8 @@
--- TradingHub v2.1
+
+-- TradingHub v2.2
 -- Inventory + Marketplace + Auction
 
-local VERSION = "2.1"
+local VERSION = "2.2"
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local player = Players.LocalPlayer
@@ -263,6 +264,8 @@ local function getShiny(card,name)
         return true
     end
 
+    if not card then return false end
+
     for _,attr in ipairs({
         "Shiny","IsShiny","Is_Shiny","Variant","UnitVariant"
     }) do
@@ -460,7 +463,6 @@ local filterNames = {
 }
 
 local filterButtons = {}
-
 local trackedCards = setmetatable({}, {__mode="k"})
 
 local function refreshTracked()
@@ -468,7 +470,6 @@ local function refreshTracked()
         if card and card.Parent then
             task.defer(function()
                 if card.Parent then
-                    -- Reapply visibility and text after filter changes.
                     local name = card:GetAttribute("UnitName")
                     local label = card:FindFirstChild("TradingHubPrice")
                     if name and label then
@@ -629,11 +630,8 @@ local function scan()
             local name = card:GetAttribute("UnitName")
 
             if name then
-                -- Price labels are applied to every UnitName card:
-                -- inventory, marketplace and auction.
                 pcall(addPrice,card)
 
-                -- Only the player's own inventory contributes to total.
                 if inventoryOpen and isInside(card,inventory) then
                     found += 1
 
@@ -650,7 +648,6 @@ local function scan()
         end
     end
 
-    -- The total panel is hidden everywhere except own inventory.
     panel.Visible = inventoryOpen
 
     if inventoryOpen then
@@ -672,6 +669,286 @@ local function scan()
     end
 end
 
+-- ==========================================
+-- v2.2 MARKETPLACE + AUCTION
+-- ==========================================
+
+local function findText(parent, name)
+    if not parent then return nil end
+
+    for _,obj in ipairs(parent:GetDescendants()) do
+        if obj.Name == name
+            and (obj:IsA("TextLabel") or obj:IsA("TextButton")) then
+            return obj
+        end
+    end
+
+    return nil
+end
+
+local function getTextPrice(obj)
+    if not obj then return nil end
+    return parsePrice(obj.Text)
+end
+
+local function isDuped(card)
+    if not card then return false end
+
+    local current = card
+
+    while current do
+        for _,attr in ipairs({
+            "Duped","IsDuped","Is_Duped"
+        }) do
+            local value = current:GetAttribute(attr)
+
+            if value == true then
+                return true
+            end
+
+            if type(value) == "string"
+                and value:lower() == "duped" then
+                return true
+            end
+        end
+
+        current = current.Parent
+    end
+
+    for _,obj in ipairs(card:GetDescendants()) do
+        local value = ""
+
+        if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+            value = obj.Text:lower()
+        end
+
+        if value == "duped" then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function getBenefit(value, price)
+    if not value or not price or price <= 0 then
+        return nil
+    end
+
+    return ((value / price) - 1) * 100
+end
+
+local function formatBenefit(percent)
+    if not percent then
+        return "Нет данных"
+    end
+
+    local rounded = math.floor(percent * 10 + 0.5) / 10
+
+    if rounded > 0 then
+        return "▲ +" .. tostring(rounded) .. "%"
+    elseif rounded < 0 then
+        return "▼ " .. tostring(rounded) .. "%"
+    end
+
+    return "● 0%"
+end
+
+local function makeInfoLabel(parent, name, height)
+    local label = parent:FindFirstChild(name)
+
+    if not label then
+        label = Instance.new("TextLabel")
+        label.Name = name
+        label.Parent = parent
+        label.BackgroundColor3 = Color3.fromRGB(17,18,25)
+        label.BackgroundTransparency = 0.08
+        label.BorderSizePixel = 0
+        label.TextColor3 = Color3.fromRGB(235,235,245)
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 11
+        label.TextWrapped = true
+        label.ZIndex = 50
+
+        corner(label,7)
+        stroke(label,Color3.fromRGB(75,80,105))
+    end
+
+    label.Size = UDim2.new(1,-12,0,height)
+    label.Position = UDim2.new(0,6,1,-height-6)
+
+    return label
+end
+
+-- AUCTION TRACKER
+local function updateAuction()
+    local pg = player:FindFirstChild("PlayerGui")
+    if not pg then return end
+
+    local auction = pg:FindFirstChild("AuctionBoardUI")
+    if not auction then return end
+
+    local main = auction:FindFirstChild("Main")
+    if not main then return end
+
+    local bidPanel = main:FindFirstChild("BidPanel")
+    local unitPanel = main:FindFirstChild("UnitPanel")
+
+    if not bidPanel or not unitPanel then return end
+
+    local unitNameLabel = findText(unitPanel,"UnitName")
+    local bidLabel = findText(bidPanel,"BestPrice")
+
+    if not unitNameLabel or not bidLabel then return end
+
+    local name = unitNameLabel.Text
+    local bid = getTextPrice(bidLabel)
+
+    if not name or name == "" or not bid then return end
+
+    local info = makeInfoLabel(
+        bidPanel,
+        "TradingHubAuctionInfo",
+        62
+    )
+
+    info.Visible = true
+
+    if isDuped(unitPanel) then
+        info.Text =
+            "⚠ DUPED: нет подтверждённой цены\n" ..
+            "Ставка: " .. formatPrice(bid) .. " 💎"
+
+        info.TextColor3 = Color3.fromRGB(255,190,100)
+        return
+    end
+
+    local value = getValue(name,unitPanel)
+
+    if not value then
+        info.Text =
+            "Рынок: нет данных\n" ..
+            "Текущая ставка: " .. formatPrice(bid) .. " 💎"
+
+        info.TextColor3 = Color3.fromRGB(190,190,200)
+        return
+    end
+
+    local benefit = getBenefit(value,bid)
+
+    info.Text =
+        "Рынок: " .. formatPrice(value) .. " 💎\n" ..
+        "Ставка: " .. formatPrice(bid) .. " 💎\n" ..
+        "Выгода: " .. formatBenefit(benefit)
+
+    if bid >= value then
+        info.TextColor3 = Color3.fromRGB(255,105,105)
+    elseif benefit and benefit >= 20 then
+        info.TextColor3 = Color3.fromRGB(110,235,160)
+    else
+        info.TextColor3 = Color3.fromRGB(240,210,120)
+    end
+end
+
+-- MARKETPLACE TRACKER
+local function findMarketplaceCard(unitLabel,mainFrame)
+    local current = unitLabel.Parent
+
+    while current and current ~= mainFrame do
+        if current:IsA("GuiObject") then
+            local bestPrice = findText(current,"BestPrice")
+
+            if bestPrice then
+                return current,bestPrice
+            end
+        end
+
+        current = current.Parent
+    end
+
+    return nil
+end
+
+local function updateMarketplace()
+    local pg = player:FindFirstChild("PlayerGui")
+    if not pg then return end
+
+    local lobby = pg:FindFirstChild("Lobby")
+    if not lobby then return end
+
+    local marketplace = lobby:FindFirstChild("MarketplaceFrame",true)
+    if not marketplace then return end
+
+    local mainFrame = marketplace:FindFirstChild("MainFrame",true)
+    if not mainFrame then return end
+
+    for _,obj in ipairs(mainFrame:GetDescendants()) do
+        if obj:IsA("TextLabel") and obj.Name == "UnitName" then
+            local name = obj.Text
+
+            if name and name ~= "" then
+                local card,priceLabel =
+                    findMarketplaceCard(obj,mainFrame)
+
+                if card and priceLabel then
+                    local listingPrice = getTextPrice(priceLabel)
+
+                    if listingPrice and listingPrice > 0 then
+                        local info = makeInfoLabel(
+                            card,
+                            "TradingHubMarketplaceInfo",
+                            42
+                        )
+
+                        info.Position = UDim2.new(0,6,1,-48)
+                        info.Visible = true
+
+                        if isDuped(card) then
+                            info.Text =
+                                "Выставлено: " ..
+                                formatPrice(listingPrice) ..
+                                " 💎\nDUPED: нет оценки"
+
+                            info.TextColor3 =
+                                Color3.fromRGB(255,185,100)
+                        else
+                            local value = getValue(name,card)
+                            local benefit =
+                                getBenefit(value,listingPrice)
+
+                            if value then
+                                info.Text =
+                                    "Выставлено: " ..
+                                    formatPrice(listingPrice) ..
+                                    " 💎\nРынок: " ..
+                                    formatPrice(value) ..
+                                    " | " ..
+                                    formatBenefit(benefit)
+
+                                if benefit >= 0 then
+                                    info.TextColor3 =
+                                        Color3.fromRGB(110,235,160)
+                                else
+                                    info.TextColor3 =
+                                        Color3.fromRGB(255,110,110)
+                                end
+                            else
+                                info.Text =
+                                    "Выставлено: " ..
+                                    formatPrice(listingPrice) ..
+                                    " 💎\nРыночная цена: нет данных"
+
+                                info.TextColor3 =
+                                    Color3.fromRGB(190,190,200)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- START
 print("[TradingHub] Запуск v"..VERSION)
 
@@ -685,7 +962,7 @@ end
 
 local pg = player:WaitForChild("PlayerGui")
 
--- Catch new cards in inventory, marketplace and auction.
+-- Catch new cards
 pg.DescendantAdded:Connect(function(obj)
     if obj:IsA("GuiObject") then
         task.delay(0.2,function()
@@ -696,7 +973,7 @@ pg.DescendantAdded:Connect(function(obj)
     end
 end)
 
--- Also catch UnitName attributes added after the card is created.
+-- Catch UnitName attributes
 pg.DescendantAdded:Connect(function(obj)
     if obj:IsA("GuiObject") then
         obj:GetAttributeChangedSignal("UnitName"):Connect(function()
@@ -709,15 +986,25 @@ pg.DescendantAdded:Connect(function(obj)
     end
 end)
 
--- Fallback scan every 12 seconds.
+-- Inventory scan
 task.spawn(function()
     while task.wait(12) do
         pcall(scan)
     end
 end)
 
+-- Marketplace and auction scan
+task.spawn(function()
+    while task.wait(1) do
+        pcall(updateAuction)
+        pcall(updateMarketplace)
+    end
+end)
+
 task.defer(function()
     pcall(scan)
+    pcall(updateAuction)
+    pcall(updateMarketplace)
 end)
 
 print("[TradingHub] v"..VERSION.." запущен")
